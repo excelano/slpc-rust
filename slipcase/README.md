@@ -68,11 +68,11 @@ other members only when asked: `--flyleaf` adds the flyleaf document,
 name may carry directories, and each `/`-separated segment is checked before
 anything is written; no symbolic link beneath the destination is followed. It also carries whatever the platform records about where the container
 came from onto the content file, so that unpacking something downloaded does not hand
-its content file on as a file this machine made — and where it cannot, it removes the
+its content file on as a file this machine made. Where it cannot, it removes the
 content file and says so rather than leaving one that opens without the warning its
 origin earned. A container read from standard input has no source to read that
 from and is unpacked without it. `repack` changes the flyleaf, the content file, or both, and copies every
-other member of the archive through untouched — which is how a container is
+other member of the archive through untouched, which is how a container is
 changed without losing what this tool does not understand, and why unpacking and
 packing again is the wrong way to do it.
 

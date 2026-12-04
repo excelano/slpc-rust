@@ -8,8 +8,8 @@ A `.slpc` file is a ZIP archive holding a content file of any type together with
 
 This repository is a Cargo workspace holding two crates:
 
-- **`slpc`** — the library. Reads, writes, and validates containers.
-- **`slipcase`** — the command-line tool, built on the library.
+- **`slpc`**: the library. Reads, writes, and validates containers.
+- **`slipcase`**: the command-line tool, built on the library.
 
 <!-- shared:authority -->
 The specification lives in [`excelano/slipcase`](https://github.com/excelano/slipcase) and is the authority on the format. <https://slipcaseformat.org> publishes it as pages.

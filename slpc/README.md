@@ -110,7 +110,7 @@ showing somebody where their content file went.
 
 A container downloaded from the internet is marked as such by the platform that
 downloaded it, and the mark is a property of the file rather than of its
-contents — so a content file written out of that container carries nothing unless
+contents, so a content file written out of that container carries nothing unless
 something puts it there. Without that, unpacking is laundering: the content file
 reaches whatever opens it next as a file this machine made, and the warning the
 platform would have raised never appears.
@@ -119,7 +119,7 @@ platform would have raised never appears.
 cargo add slpc --features provenance
 ```
 
-`provenance::carry` moves it across — `com.apple.quarantine` on macOS, a
+`provenance::carry` moves it across: `com.apple.quarantine` on macOS, a
 `Zone.Identifier` stream on Windows, `user.xdg.origin.url` on Linux. It fails
 only where the platform gates opening on a mark, the source carries one, and the
 copy ends up carrying none, so the rule for a caller about to hand a content file to
@@ -163,7 +163,7 @@ is neither conformant nor non-conformant, and one declaring a version this build
 does not implement is outside the question rather than failing it.
 
 A container can fail elsewhere and still carry a flyleaf document worth reading
-— `content.file` naming no member leaves one that parsed cleanly — so
+(`content.file` naming no member leaves one that parsed cleanly), so
 `flyleaf_of` returns that document and asks no conformance question. It is not
 a verdict and says nothing about whether the container conforms; `validate` is
 the only function here that answers that.
