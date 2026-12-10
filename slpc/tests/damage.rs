@@ -253,3 +253,43 @@ fn a_stored_flyleaf_recording_two_sizes_is_undetermined() {
     put_u32(&mut bytes, central + 20, 0);
     undetermined(&bytes);
 }
+
+fn central_record(bytes: &[u8], name: &[u8]) -> usize {
+    (0..bytes.len() - 46)
+        .find(|&at| {
+            bytes[at..at + 4] == 0x0201_4b50_u32.to_le_bytes() && bytes[at + 46..].starts_with(name)
+        })
+        .expect("the member's central record")
+}
+
+#[test]
+fn a_flyleaf_whose_deflate_stream_never_ends_is_read_when_every_byte_is_there_and_matches() {
+    let text = flyleaf("a.txt");
+    let len = u16::try_from(text.len()).unwrap();
+    let mut stream = vec![0x00];
+    stream.extend_from_slice(&len.to_le_bytes());
+    stream.extend_from_slice(&(!len).to_le_bytes());
+    stream.extend_from_slice(text.as_bytes());
+    let mut bytes = raw_zip(&[
+        Member::new(FLYLEAF_MEMBER, &stream).claims_method(8),
+        Member::new("a.txt", b"x"),
+    ]);
+    let crc = crc32fast::hash(text.as_bytes());
+    let central = central_record(&bytes, FLYLEAF_MEMBER.as_bytes());
+    for (header, at) in [(0, 14), (central, 16)] {
+        put_u32(&mut bytes, header + at, crc);
+        put_u32(&mut bytes, header + at + 8, u32::from(len));
+    }
+    assert!(
+        matches!(verdict(&bytes), Verdict::Conformant),
+        "{:?}",
+        verdict(&bytes)
+    );
+}
+
+#[test]
+fn an_empty_flyleaf_whose_local_header_runs_past_the_end_of_the_file_is_undetermined() {
+    let mut bytes = raw_zip(&[Member::new(FLYLEAF_MEMBER, b""), Member::new("a.txt", b"x")]);
+    put_u16(&mut bytes, 28, 0xFF00);
+    undetermined(&bytes);
+}

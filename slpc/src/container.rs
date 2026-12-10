@@ -3,7 +3,7 @@
 // Author: David M. Anderson
 // Built with AI assistance (Claude, Anthropic)
 
-use std::io::{Read, Seek};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use toml_edit::DocumentMut;
@@ -193,15 +193,17 @@ impl<R: Read + Seek> Container<R> {
         // entry. SPEC 2.1 requires exactly one of each named member, which is
         // a question the crate cannot be asked.
         let names = central::names(&mut reader)?;
+        let file_len = reader.seek(SeekFrom::End(0))?;
         reader.rewind()?;
 
         let mut archive = ZipArchive::new(reader).map_err(Error::from_zip)?;
 
         let entries = entries_of(&mut archive)?;
+        let bounds = Bounds { limits, file_len };
 
         let flyleaf_index = match locate(&entries, &names, FLYLEAF_MEMBER) {
             Located::One(i) => i,
-            Located::None => return Err(no_flyleaf(&mut archive, &entries, &names, limits)),
+            Located::None => return Err(no_flyleaf(&mut archive, &entries, &names, bounds)),
             Located::Several(n) => return Err(Malformed::DuplicateFlyleafMember(n).into()),
         };
 
@@ -213,7 +215,7 @@ impl<R: Read + Seek> Container<R> {
             &mut archive,
             flyleaf_index,
             entries[flyleaf_index].size,
-            limits,
+            bounds,
         )?;
 
         let (doc, keys) = flyleaf::parse(&bytes)?;
@@ -558,18 +560,20 @@ pub fn flyleaf_of<R: Read + Seek>(reader: R) -> Result<DocumentMut> {
 /// and not the other has bounded nothing.
 pub fn flyleaf_of_with<R: Read + Seek>(mut reader: R, limits: Limits) -> Result<DocumentMut> {
     let names = central::names(&mut reader)?;
+    let file_len = reader.seek(SeekFrom::End(0))?;
     reader.rewind()?;
 
     let mut archive = ZipArchive::new(reader).map_err(Error::from_zip)?;
     let entries = entries_of(&mut archive)?;
+    let bounds = Bounds { limits, file_len };
 
     let i = match locate(&entries, &names, FLYLEAF_MEMBER) {
         Located::One(i) => i,
-        Located::None => return Err(no_flyleaf(&mut archive, &entries, &names, limits)),
+        Located::None => return Err(no_flyleaf(&mut archive, &entries, &names, bounds)),
         Located::Several(n) => return Err(Malformed::DuplicateFlyleafMember(n).into()),
     };
 
-    let bytes = read_flyleaf_member(&mut archive, i, entries[i].size, limits)?;
+    let bytes = read_flyleaf_member(&mut archive, i, entries[i].size, bounds)?;
     flyleaf::document(&bytes)
 }
 
@@ -577,12 +581,12 @@ fn no_flyleaf<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     entries: &[Entry],
     names: &[central::Recorded],
-    limits: Limits,
+    bounds: Bounds,
 ) -> Error {
     let Located::One(i) = locate(entries, names, FLYLEAF_MEMBER_1_0) else {
         return Malformed::NoFlyleafMember.into();
     };
-    let bytes = match read_flyleaf_member(archive, i, entries[i].size, limits) {
+    let bytes = match read_flyleaf_member(archive, i, entries[i].size, bounds) {
         Ok(bytes) => bytes,
         Err(e) => return e,
     };
@@ -608,13 +612,26 @@ fn no_flyleaf<R: Read + Seek>(
 /// `limit + 1` so that reaching the bound is a refusal rather than a silent
 /// truncation: a document cut off at the limit would parse to something the
 /// container does not say.
+/// What reading the flyleaf member is held to: the caller's limits, and the
+/// length of the file its bytes must lie within.
+#[derive(Clone, Copy)]
+struct Bounds {
+    limits: Limits,
+    file_len: u64,
+}
+
 fn read_flyleaf_member<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     index: usize,
     declared: u64,
-    limits: Limits,
+    bounds: Bounds,
 ) -> Result<Vec<u8>> {
-    let limit = limits.flyleaf_bytes;
+    let limit = bounds.limits.flyleaf_bytes;
+    let unreadable = |why: &str| {
+        Error::Unsupported(Unsupported::Archive(format!(
+            "the flyleaf member cannot be read: {why}"
+        )))
+    };
     let too_large = || Unsupported::FlyleafTooLarge { limit, declared };
     if declared > limit {
         return Err(too_large().into());
@@ -624,25 +641,30 @@ fn read_flyleaf_member<R: Read + Seek>(
     if recorded.compression() == zip::CompressionMethod::Stored
         && recorded.compressed_size() != recorded.size()
     {
-        return Err(Error::Unsupported(Unsupported::Archive(
-            "the flyleaf member cannot be read: it is stored and records two different sizes"
-                .into(),
-        )));
+        return Err(unreadable("it is stored and records two different sizes"));
     }
 
     let mut bytes = Vec::new();
     let mut member = archive.by_index(index).map_err(|e| match e {
-        zip::result::ZipError::InvalidArchive(why) => Error::Unsupported(Unsupported::Archive(
-            format!("the flyleaf member cannot be read: {why}"),
-        )),
+        zip::result::ZipError::InvalidArchive(why) => unreadable(&why),
         zip::result::ZipError::Io(e) => unreadable_flyleaf(e),
         other => Error::from_zip(other),
     })?;
-    member
-        .by_ref()
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable_flyleaf)?;
+    let ends = member
+        .data_start()
+        .and_then(|start| start.checked_add(member.compressed_size()));
+    if ends.is_none_or(|end| end > bounds.file_len) {
+        return Err(unreadable(
+            "its local header or data runs past the end of the file",
+        ));
+    }
+    let recorded_crc = member.crc32();
+    if let Err(e) = member.by_ref().take(limit + 1).read_to_end(&mut bytes) {
+        let whole = bytes.len() as u64 == declared && crc32fast::hash(&bytes) == recorded_crc;
+        if !whole {
+            return Err(unreadable_flyleaf(e));
+        }
+    }
     if bytes.len() as u64 > limit {
         return Err(too_large().into());
     }

@@ -61,6 +61,7 @@ provenance = ["dep:xattr"]
 # which would also pull zopfli for a compression level nothing here asks for.
 zip = { version = "9.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 toml_edit = "0.25"
+crc32fast = "1.5"
 # The `fs` feature alone. Its tree is pure Rust: libc and linux-raw-sys are
 # declarations rather than a C library to compile.
 tempfile = { version = "3.27", optional = true }
@@ -76,9 +77,6 @@ testsupport = { path = "../testsupport" }
 # Sandbox directories for the `fs` tests, which need a real filesystem to
 # rename across. Not the same use as the optional dependency above.
 tempfile = "3.27"
-# Already in the tree under zip; the tests build archives by hand and need it
-# to stamp their own headers.
-crc32fast = "1.5"
 # The suite builds one deflated fixture with an ordinary writer, because
 # compressing by hand would test the test rather than the library.
 zip = { version = "9.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
