@@ -35,6 +35,9 @@ struct Args {
     /// The slipcase binary whose exit codes to check. Found beside this one otherwise.
     #[arg(long, value_name = "FILE")]
     slipcase: Option<PathBuf>,
+    /// Print each case's id, this library's verdict and its reason, tab-separated, and check nothing.
+    #[arg(long)]
+    verdicts: bool,
 }
 
 /// An `s` where one is owed. Counts land in these messages, and `1 cases` is
@@ -116,6 +119,14 @@ fn main() -> ExitCode {
 
 fn run(a: &Args) -> Result<(), String> {
     let cases = read_manifest(&a.conformance)?;
+    if a.verdicts {
+        missing_files(&cases)?;
+        for case in &cases {
+            let (verdict, why) = verdict(&case.file);
+            println!("{}\t{verdict}\t{}", case.id, why.replace(['\t', '\n'], " "));
+        }
+        return Ok(());
+    }
     let tool = find_slipcase(a.slipcase.clone())?;
 
     // A corpus that could not be found must never come out as agreement. Every
