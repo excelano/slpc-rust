@@ -56,17 +56,19 @@ impl Entry {
 
 /// Collect what the central directory says about every member, in one pass.
 ///
-/// `by_index_raw` rather than `by_index`: the latter refuses a member whose
-/// compression method this build was not given, which is exactly the member
-/// that has to survive being listed and copied. Nothing here decompresses
-/// anything.
+/// From the central directory alone: no member's local file header is read, so
+/// damage to a member's own bytes leaves the listing whole (SPEC 2.1). Nothing
+/// here decompresses anything.
 fn entries_of<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Vec<Entry>> {
     let mut entries = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
-        let f = archive.by_index_raw(i).map_err(Error::from_zip)?;
+        let f = archive.by_index_data(i).map_err(Error::from_zip)?;
         entries.push(Entry {
             raw: f.name_raw().to_owned(),
-            kind: EntryKind::from_mode(f.unix_mode()),
+            kind: EntryKind::from_attributes(
+                f.system() == zip::System::Unix,
+                f.external_attributes(),
+            ),
             size: f.size(),
             crc: f.crc32(),
             encrypted: f.encrypted(),
@@ -618,8 +620,24 @@ fn read_flyleaf_member<R: Read + Seek>(
         return Err(too_large().into());
     }
 
+    let recorded = archive.by_index_data(index).map_err(Error::from_zip)?;
+    if recorded.compression() == zip::CompressionMethod::Stored
+        && recorded.compressed_size() != recorded.size()
+    {
+        return Err(Error::Unsupported(Unsupported::Archive(
+            "the flyleaf member cannot be read: it is stored and records two different sizes"
+                .into(),
+        )));
+    }
+
     let mut bytes = Vec::new();
-    let mut member = archive.by_index(index).map_err(Error::from_zip)?;
+    let mut member = archive.by_index(index).map_err(|e| match e {
+        zip::result::ZipError::InvalidArchive(why) => Error::Unsupported(Unsupported::Archive(
+            format!("the flyleaf member cannot be read: {why}"),
+        )),
+        zip::result::ZipError::Io(e) => unreadable_flyleaf(e),
+        other => Error::from_zip(other),
+    })?;
     member
         .by_ref()
         .take(limit + 1)

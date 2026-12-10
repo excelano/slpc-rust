@@ -476,6 +476,19 @@ pub enum EntryKind {
 }
 
 impl EntryKind {
+    /// The entry type SPEC 2.3 reads from the central directory: a Unix host's
+    /// nonzero mode decides it, and otherwise the MS-DOS directory attribute.
+    pub(crate) fn from_attributes(unix_host: bool, external: u32) -> Self {
+        let mode = external >> 16;
+        if unix_host && mode != 0 {
+            Self::from_mode(Some(mode))
+        } else if external & 0x10 != 0 {
+            Self::Directory
+        } else {
+            Self::Regular
+        }
+    }
+
     /// Read the file-type bits of a unix mode.
     pub(crate) fn from_mode(mode: Option<u32>) -> Self {
         // The mask and values are POSIX's S_IFMT and friends. They are written

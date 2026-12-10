@@ -173,3 +173,83 @@ fn a_flyleaf_whose_deflate_stream_is_corrupt_is_undetermined() {
     }
     undetermined(&bytes);
 }
+
+fn break_local_header(bytes: &mut [u8], name: &[u8]) {
+    let signature = 0x0403_4b50_u32.to_le_bytes();
+    let at = (0..bytes.len() - 30)
+        .find(|&at| bytes[at..at + 4] == signature && bytes[at + 30..].starts_with(name))
+        .expect("the member's local header");
+    bytes[at + 2..at + 4].copy_from_slice(&[0xff, 0xff]);
+}
+
+#[test]
+fn a_flyleaf_whose_local_header_is_broken_is_undetermined() {
+    let mut bytes = container("report.pdf", b"pdf");
+    break_local_header(&mut bytes, FLYLEAF_MEMBER.as_bytes());
+    undetermined(&bytes);
+}
+
+#[test]
+fn a_broken_local_header_on_a_member_nobody_reads_has_no_bearing_on_conformance() {
+    let mut bytes = raw_zip(&[
+        Member::new(FLYLEAF_MEMBER, flyleaf("a.txt").as_bytes()),
+        Member::new("a.txt", b"x"),
+        Member::new("notes.txt", b"an extra member"),
+    ]);
+    break_local_header(&mut bytes, b"notes.txt");
+    assert!(
+        matches!(verdict(&bytes), Verdict::Conformant),
+        "{:?}",
+        verdict(&bytes)
+    );
+}
+
+#[test]
+fn a_content_file_whose_local_header_is_broken_is_still_conformant() {
+    let mut bytes = raw_zip(&[
+        Member::new(FLYLEAF_MEMBER, flyleaf("a.txt").as_bytes()),
+        Member::new("a.txt", b"x"),
+    ]);
+    break_local_header(&mut bytes, b"a.txt");
+    assert!(
+        matches!(verdict(&bytes), Verdict::Conformant),
+        "{:?}",
+        verdict(&bytes)
+    );
+}
+
+#[test]
+fn with_no_unix_mode_the_dos_directory_attribute_makes_a_directory() {
+    let mut content = Member::new("a.txt", b"x");
+    content.external_attributes = 0x10;
+    let bytes = raw_zip(&[
+        Member::new(FLYLEAF_MEMBER, flyleaf("a.txt").as_bytes()),
+        content,
+    ]);
+    match verdict(&bytes) {
+        Verdict::NonConformant(m) => assert!(m.to_string().contains("directory"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let mut content = Member::new("a.txt", b"x");
+    content.external_attributes = 0;
+    let bytes = raw_zip(&[
+        Member::new(FLYLEAF_MEMBER, flyleaf("a.txt").as_bytes()),
+        content,
+    ]);
+    assert!(matches!(verdict(&bytes), Verdict::Conformant));
+}
+
+#[test]
+fn a_stored_flyleaf_recording_two_sizes_is_undetermined() {
+    let mut bytes = container("report.pdf", b"pdf");
+    let central = (0..bytes.len() - 4)
+        .find(|&at| bytes[at..at + 4] == 0x0201_4b50_u32.to_le_bytes())
+        .unwrap();
+    let compressed = u32::from_le_bytes(bytes[central + 20..central + 24].try_into().unwrap());
+    put_u32(&mut bytes, central + 20, compressed - 3);
+    undetermined(&bytes);
+
+    put_u32(&mut bytes, central + 16, 0);
+    put_u32(&mut bytes, central + 20, 0);
+    undetermined(&bytes);
+}
