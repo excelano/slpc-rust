@@ -293,3 +293,26 @@ fn an_empty_flyleaf_whose_local_header_runs_past_the_end_of_the_file_is_undeterm
     put_u16(&mut bytes, 28, 0xFF00);
     undetermined(&bytes);
 }
+
+#[test]
+fn a_flyleaf_that_inflates_to_a_size_other_than_the_one_recorded_is_undetermined() {
+    let text = flyleaf("a.txt");
+    let len = u16::try_from(text.len()).unwrap();
+    let mut stream = vec![0x01];
+    stream.extend_from_slice(&len.to_le_bytes());
+    stream.extend_from_slice(&(!len).to_le_bytes());
+    stream.extend_from_slice(text.as_bytes());
+    let mut bytes = raw_zip(&[
+        Member::new(FLYLEAF_MEMBER, &stream).claims_method(8),
+        Member::new("a.txt", b"x"),
+    ]);
+    let crc = crc32fast::hash(text.as_bytes());
+    let central = central_record(&bytes, FLYLEAF_MEMBER.as_bytes());
+    for (header, at) in [(0, 14), (central, 16)] {
+        put_u32(&mut bytes, header + at, crc);
+        put_u32(&mut bytes, header + at + 8, u32::from(len));
+    }
+    assert!(matches!(verdict(&bytes), Verdict::Conformant), "{:?}", verdict(&bytes));
+    put_u32(&mut bytes, central + 24, u32::from(len) + 9);
+    undetermined(&bytes);
+}

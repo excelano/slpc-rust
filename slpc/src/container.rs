@@ -668,6 +668,9 @@ fn read_flyleaf_member<R: Read + Seek>(
     if bytes.len() as u64 > limit {
         return Err(too_large().into());
     }
+    if bytes.len() as u64 != declared {
+        return Err(unreadable("it inflates to a different size than the one recorded"));
+    }
     Ok(bytes)
 }
 
