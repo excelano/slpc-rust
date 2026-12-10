@@ -62,6 +62,9 @@ struct Args {
     /// A case taking longer than this is reported.
     #[arg(long, default_value_t = 2000)]
     slow_ms: u64,
+    /// Write each mutated container into this directory instead of reading it.
+    #[arg(long, value_name = "DIR")]
+    write: Option<PathBuf>,
 }
 
 /// xorshift64*, written out rather than depended on.
@@ -351,6 +354,19 @@ fn main() -> std::process::ExitCode {
     let mut slow = 0u64;
     let mut reach = Reach::default();
     let current = args.out.join("current.bin");
+
+    if let Some(dir) = &args.write {
+        std::fs::create_dir_all(dir).expect("a directory to write mutants into");
+        for case in 0..args.cases {
+            let (name, seed) = &seeds[rng.below(seeds.len())];
+            let file = dir.join(format!("{case:08}-{}.slpc", name.replace('/', "-")));
+            if let Err(e) = std::fs::write(&file, mutate(seed, &mut rng)) {
+                eprintln!("fuzz: could not write {}: {e}", file.display());
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
 
     for case in 0..args.cases {
         let (name, seed) = &seeds[rng.below(seeds.len())];

@@ -38,6 +38,9 @@ struct Args {
     /// Print each case's id, this library's verdict and its reason, tab-separated, and check nothing.
     #[arg(long)]
     verdicts: bool,
+    /// With --verdicts, judge every file in this directory instead of the corpus.
+    #[arg(long, value_name = "DIR", requires = "verdicts")]
+    files: Option<PathBuf>,
 }
 
 /// An `s` where one is owed. Counts land in these messages, and `1 cases` is
@@ -118,6 +121,19 @@ fn main() -> ExitCode {
 }
 
 fn run(a: &Args) -> Result<(), String> {
+    if let Some(dir) = &a.files {
+        let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect();
+        names.sort();
+        for path in names {
+            let (verdict, why) = verdict(&path);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            println!("{name}\t{verdict}\t{}", why.replace(['\t', '\n'], " "));
+        }
+        return Ok(());
+    }
     let cases = read_manifest(&a.conformance)?;
     if a.verdicts {
         missing_files(&cases)?;
