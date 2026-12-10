@@ -13,7 +13,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::error::{Malformed, Result};
+use crate::error::{Error, Malformed, Result};
 
 const EOCD: u32 = 0x0605_4B50;
 const EOCD64_LOCATOR: u32 = 0x0706_4B50;
@@ -109,24 +109,50 @@ fn cp437(b: u8) -> char {
 /// Reads names and the one flag bit that decodes them, and skips everything
 /// else. The reader is left wherever this finished with it; the caller rewinds.
 pub(crate) fn names<R: Read + Seek>(reader: &mut R) -> Result<Vec<Recorded>> {
-    let (count, offset) = directory_location(reader)?;
-    reader.seek(SeekFrom::Start(offset))?;
+    match read_names(reader) {
+        Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Err(ends_early()),
+        other => other,
+    }
+}
 
-    let mut names = Vec::with_capacity(usize::try_from(count).unwrap_or_default().min(4096));
-    for _ in 0..count {
+fn ends_early() -> Error {
+    Malformed::NotAnArchive("the archive ends before its own records say it does".into()).into()
+}
+
+fn not_an_archive(why: &str) -> Error {
+    Malformed::NotAnArchive(why.into()).into()
+}
+
+fn read_names<R: Read + Seek>(reader: &mut R) -> Result<Vec<Recorded>> {
+    let directory = directory_location(reader)?;
+    reader.seek(SeekFrom::Start(directory.offset))?;
+    let ends_before = || not_an_archive("the central directory ends before it says it does");
+
+    let mut used = 0u64;
+    let mut names = Vec::with_capacity(
+        usize::try_from(directory.count)
+            .unwrap_or_default()
+            .min(4096),
+    );
+    for _ in 0..directory.count {
+        if used + 46 > directory.size {
+            return Err(ends_before());
+        }
         let mut header = [0u8; 46];
         reader.read_exact(&mut header)?;
         if u32::from_le_bytes(header[0..4].try_into().unwrap()) != CENTRAL_HEADER {
-            return Err(Malformed::NotAnArchive(
-                "the central directory ends before it says it does".into(),
-            )
-            .into());
+            return Err(ends_before());
         }
         let flags = u16::from_le_bytes(header[8..10].try_into().unwrap());
         let external_attributes = u32::from_le_bytes(header[38..42].try_into().unwrap());
         let name_len = u16::from_le_bytes(header[28..30].try_into().unwrap()) as usize;
         let extra_len = i64::from(u16::from_le_bytes(header[30..32].try_into().unwrap()));
         let comment_len = i64::from(u16::from_le_bytes(header[32..34].try_into().unwrap()));
+
+        used += 46 + name_len as u64 + extra_len.unsigned_abs() + comment_len.unsigned_abs();
+        if used > directory.size {
+            return Err(ends_before());
+        }
 
         let mut bytes = vec![0u8; name_len];
         reader.read_exact(&mut bytes)?;
@@ -169,7 +195,19 @@ pub(crate) fn names<R: Read + Seek>(reader: &mut R) -> Result<Vec<Recorded>> {
             external_attributes,
         });
     }
+    if used != directory.size {
+        return Err(not_an_archive(
+            "the central directory holds more than its record counts",
+        ));
+    }
     Ok(names)
+}
+
+/// Where the central directory lies, as the end records give it.
+struct Directory {
+    count: u64,
+    offset: u64,
+    size: u64,
 }
 
 /// The tag of a name-bearing extra field, where the block holds one.
@@ -209,7 +247,7 @@ fn renaming_extra_field(extra: &[u8]) -> Option<u16> {
 /// fields could be made to split them, so the answer is not to chase the crate's
 /// behaviour field by field but to refuse any archive where the question has
 /// more than one answer.
-fn directory_location<R: Read + Seek>(reader: &mut R) -> Result<(u64, u64)> {
+fn directory_location<R: Read + Seek>(reader: &mut R) -> Result<Directory> {
     let end = reader.seek(SeekFrom::End(0))?;
     let window = MAX_EOCD_SEARCH.min(end);
     let from = end - window;
@@ -268,27 +306,42 @@ fn directory_location<R: Read + Seek>(reader: &mut R) -> Result<(u64, u64)> {
         .into());
     }
 
-    // The same gate the ZIP crate applies, `size` included. Reading Zip64 on a
-    // different trigger than the crate is the third way to split the two
-    // parsers: set only the directory-size sentinel and the crate reads the
-    // Zip64 record while this reads the one beside it.
-    let sentinel = count == u64::from(u16::MAX)
-        || offset == u64::from(u32::MAX)
-        || size == u64::from(u32::MAX);
-    if sentinel {
-        if let Some(z) = zip64(&tail, at, reader)? {
-            return Ok(z);
+    let eocd_start = from + at as u64;
+    let mut directory = Directory {
+        count,
+        offset,
+        size,
+    };
+    let mut directory_end = eocd_start;
+    if let Some((record, record_at)) = zip64(&tail, at, eocd_start, reader)? {
+        let agree = (count == u64::from(u16::MAX) || count == record.count)
+            && (size == u64::from(u32::MAX) || size == record.size)
+            && (offset == u64::from(u32::MAX) || offset == record.offset);
+        if !agree {
+            return Err(not_an_archive(
+                "the Zip64 record and the end of central directory record disagree about the directory",
+            ));
         }
+        directory = record;
+        directory_end = record_at;
     }
-    Ok((count, offset))
+    if directory.offset.checked_add(directory.size) != Some(directory_end) {
+        return Err(not_an_archive(
+            "the central directory does not lie where the end of central directory record places it",
+        ));
+    }
+    Ok(directory)
 }
 
-/// The Zip64 end of central directory record, if the locator is there.
+/// The Zip64 end of central directory record and where it starts, if a locator
+/// precedes the end record. A locator that points at no such record, or a record
+/// describing more than one disk, is not an archive a container can be.
 fn zip64<R: Read + Seek>(
     tail: &[u8],
     eocd_at: usize,
+    eocd_start: u64,
     reader: &mut R,
-) -> Result<Option<(u64, u64)>> {
+) -> Result<Option<(Directory, u64)>> {
     if eocd_at < 20 {
         return Ok(None);
     }
@@ -296,17 +349,42 @@ fn zip64<R: Read + Seek>(
     if u32::from_le_bytes(loc[0..4].try_into().unwrap()) != EOCD64_LOCATOR {
         return Ok(None);
     }
+    let locator_disk = u32::from_le_bytes(loc[4..8].try_into().unwrap());
     let at = u64::from_le_bytes(loc[8..16].try_into().unwrap());
+    let disks = u32::from_le_bytes(loc[16..20].try_into().unwrap());
 
+    let missing = || not_an_archive("the Zip64 locator does not point at a Zip64 record");
+    if at
+        .checked_add(56 + 20)
+        .is_none_or(|record_end| record_end > eocd_start)
+    {
+        return Err(missing());
+    }
     reader.seek(SeekFrom::Start(at))?;
     let mut rec = [0u8; 56];
     reader.read_exact(&mut rec)?;
     if u32::from_le_bytes(rec[0..4].try_into().unwrap()) != EOCD64 {
-        return Ok(None);
+        return Err(missing());
+    }
+    let u32_at = |i: usize| u32::from_le_bytes(rec[i..i + 4].try_into().unwrap());
+    let u64_at = |i: usize| u64::from_le_bytes(rec[i..i + 8].try_into().unwrap());
+    let single_disk = u32_at(16) == 0
+        && u32_at(20) == 0
+        && u64_at(24) == u64_at(32)
+        && locator_disk == 0
+        && disks == 1;
+    if !single_disk {
+        return Err(not_an_archive(
+            "the Zip64 record describes more than one disk",
+        ));
     }
     Ok(Some((
-        u64::from_le_bytes(rec[32..40].try_into().unwrap()),
-        u64::from_le_bytes(rec[48..56].try_into().unwrap()),
+        Directory {
+            count: u64_at(32),
+            size: u64_at(40),
+            offset: u64_at(48),
+        },
+        at,
     )))
 }
 

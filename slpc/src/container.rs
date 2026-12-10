@@ -620,11 +620,30 @@ fn read_flyleaf_member<R: Read + Seek>(
 
     let mut bytes = Vec::new();
     let mut member = archive.by_index(index).map_err(Error::from_zip)?;
-    member.by_ref().take(limit + 1).read_to_end(&mut bytes)?;
+    member
+        .by_ref()
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable_flyleaf)?;
     if bytes.len() as u64 > limit {
         return Err(too_large().into());
     }
     Ok(bytes)
+}
+
+/// A read of the flyleaf member that failed on the member's own bytes is SPEC
+/// 2.2's unreadable flyleaf, so the container is undetermined. The ZIP crate
+/// and its decompressor report a bad checksum, a corrupt or short stream and an
+/// unknown method as these four kinds; any other kind is the reader's failure
+/// and stays one.
+fn unreadable_flyleaf(e: std::io::Error) -> Error {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::InvalidData | K::InvalidInput | K::UnexpectedEof | K::Unsupported => Error::Unsupported(
+            Unsupported::Archive(format!("the flyleaf member cannot be read: {e}")),
+        ),
+        _ => Error::Io(e),
+    }
 }
 
 /// Find the member `content.file` names, and check it may be a content file.

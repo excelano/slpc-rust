@@ -853,9 +853,9 @@ fn a_flyleaf_member_over_the_bound_is_undetermined() {
 /// Catches the obvious implementation of SPEC 6, which is to read the recorded
 /// uncompressed size and refuse on that alone. Here the directory understates
 /// the flyleaf member, so the recorded size passes the bound and the member
-/// does not. The read has to stop either way; the ZIP crate gets there first
-/// and reports the archive contradicting itself as an I/O error, the family a
-/// failed checksum is reported in.
+/// does not. The read has to stop either way; the ZIP crate gets there first,
+/// and the archive contradicting itself leaves the flyleaf unreadable, so the
+/// container is undetermined (SPEC 2.2).
 #[test]
 fn a_lying_recorded_size_does_not_get_past_the_bound() {
     let mut bytes = container("report.pdf", b"content\n");
@@ -870,7 +870,7 @@ fn a_lying_recorded_size_does_not_get_past_the_bound() {
     limits.flyleaf_bytes = (member.len() - 1) as u64;
 
     match slpc::validate_with(std::io::Cursor::new(bytes), limits) {
-        Err(slpc::Error::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::InvalidData),
+        Ok(slpc::Verdict::Undetermined(_)) => {}
         other => panic!("expected the read to stop, got {other:?}"),
     }
 }
@@ -1082,20 +1082,18 @@ fn a_multi_disk_archive_is_refused() {
     }
 }
 
-/// The Zip64 record is consulted on the same signal the ZIP crate uses.
+/// A Zip64 record that disagrees with the plain record is refused.
 ///
-/// **The third way to split this crate's two directory readers, and the one the
-/// other tests here do not reach.** The ZIP crate goes looking for a Zip64 end
-/// of central directory record when *any* of the plain record's three fields is
-/// saturated, the directory size included; this crate looked at only the count
-/// and the offset. So a plain record that is complete, consistent, and merely
-/// understates the entry count — with the size field carrying the only sentinel
-/// — sent the two readers to different records, and the member visible to just
-/// one of them was a duplicate content file.
-///
-/// Change the gate back to `count || offset` and this reports conformant.
+/// The ZIP crate goes looking for a Zip64 end of central directory record when
+/// any of the plain record's three fields is saturated, the directory size
+/// included. A plain record that is complete, consistent, and understates the
+/// entry count, with the size field carrying the only sentinel, sends a reader
+/// that gates on the count and the offset alone to a different directory, where
+/// the member visible to one reader is a duplicate content file. SPEC 2.1
+/// requires the two records to agree, so the file is refused before either
+/// directory is read.
 #[test]
-fn the_zip64_record_is_consulted_on_the_size_sentinel() {
+fn a_zip64_record_that_disagrees_with_the_plain_record_is_refused() {
     let plain = duplicate_content_archive();
     let at = eocd_at(&plain);
     let count = u16::from_le_bytes(plain[at + 10..at + 12].try_into().unwrap());
@@ -1135,10 +1133,7 @@ fn the_zip64_record_is_consulted_on_the_size_sentinel() {
 
     let verdict = slpc::validate(std::io::Cursor::new(bytes)).unwrap();
     assert!(!verdict.is_conformant(), "{verdict}");
-    assert!(
-        verdict.to_string().contains("report.pdf"),
-        "the duplicate the Zip64 record holds should be what is reported: {verdict}"
-    );
+    assert!(verdict.to_string().contains("disagree"), "{verdict}");
 }
 
 /// A member cannot be renamed by an extra field.
